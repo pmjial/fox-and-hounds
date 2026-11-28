@@ -1,7 +1,10 @@
 from collections import defaultdict
-from typing import Self, override
+from enum import StrEnum, auto
+from time import perf_counter
+from typing import Self, TypeVar, override
 
 from openai import OpenAI
+from openai.types.completion_usage import CompletionUsage
 from pydantic import BaseModel
 
 from board import Board, Move, PlayerKind, Pos
@@ -9,15 +12,27 @@ from config import Config, ModelConfig
 
 from .base_player import BasePlayer
 
+T = TypeVar("T", bound=type[BaseModel])
+
+
+class LLMPlayerReasoning(StrEnum):
+    Direct = auto()
+    CoT = auto()
+
 
 class Decision(BaseModel):
-    analysis: str
     move_id: int
 
 
+class Analysis(BaseModel):
+    full_text: str
+    one_sentence_summary: str
+
+
 class LLMPlayer(BasePlayer):
-    def __init__(self, model_cfg: ModelConfig, *, timeout: float = 120.0):
+    def __init__(self, model_cfg: ModelConfig, reasoning: LLMPlayerReasoning, *, timeout: float = 120.0):
         self.model_cfg = model_cfg
+        self.reasoning = reasoning
         super().__init__()
         self.client: OpenAI = OpenAI(
             base_url=model_cfg.conn.base_url,
@@ -25,16 +40,8 @@ class LLMPlayer(BasePlayer):
         )
         self.timeout: float = timeout
 
-    @classmethod
-    def load(cls, conn_name: str, model_name: str, file: str = "config.json") -> Self:
-        config = Config.load(file)
-        if not (conn := config.get(conn_name)):
-            raise ValueError(f"No such key {conn_name} in {file}")
-        return cls(ModelConfig(name=model_name, conn=conn))
-
-    @override
-    def get_move(self, board: Board) -> Move:
-        system_prompt = f"""
+    def _build_system_prompt(self, board: Board) -> str:
+        return f"""
 You are an expert strategist specializing in the game of "Fox and Hounds"
 
 --- BOARD COORDINATES ---
@@ -55,14 +62,9 @@ You are an expert strategist specializing in the game of "Fox and Hounds"
 4. WIN CONDITIONS:
     - FOX (F): wins if it reaches Row {board.edge} OR slips past all hounds (its y coordinate is greater than every hound's).
     - HOUND (H): win if they completely surround the fox so it has no legal moves left on its turn.
+        """
 
---- YOUR TASK ---
-
-Analyze current board state carefully. You will play as either the "Fox" or "Hounds".
-You must perform your turn and decide on the move that will give you the best advantage.
-In analysis, briefly explain your chosen move in one or two short sentences.
-"""
-
+    def _build_board_state(self, board: Board) -> str:
         legal_moves_text = ""
         legal_moves = board.get_legal_moves()
         id = 1
@@ -82,15 +84,7 @@ In analysis, briefly explain your chosen move in one or two short sentences.
                         legal_moves_text += f"  {id}. {move_to}\n"
                         id += 1
 
-        user_prompt = f"""You MUST choose ONE legal move from the list below.
-Respond ONLY with a JSON object matching this exact schema:
-- move_id: integer ID of your chosen legal move
-- analysis: short sentence explaining your move's strategic purpose, suitable for display
-
-Choose only an ID listed below. Do not return move coordinates, additional fields, Markdown, or text outside the JSON object.
-Make the explanation specific to the chosen move and current board; avoid claiming a guaranteed win unless it follows directly.
-
---- CURRENT BOARD STATE ---
+        return f"""--- CURRENT BOARD STATE ---
 TURN: {board.turn_count}
 YOU PLAY AS: {board.current_turn.name}
 FOX POSITION: {board.fox_pos}
@@ -103,23 +97,75 @@ BOARD:
 {board.to_ascii()}
         """
 
-        response = self.client.chat.completions.create(
+    def _call(
+        self, user_prompt: str, board: Board, structured_output_class: T
+    ) -> tuple[T, CompletionUsage | None, float]:
+        start = perf_counter()
+        response = self.client.chat.completions.parse(
             model=self.model_cfg.name,
             messages=[
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": self._build_system_prompt(board)},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=self.model_cfg.conn.temperature,
-            response_format={"type": "json_object"},
+            response_format=structured_output_class,
             timeout=self.model_cfg.conn.timeout,
             reasoning_effort="none",
         )
-        if not (raw_content := response.choices[0].message.content):
+        elapsed = perf_counter() - start
+        if not (message_parsed := response.choices[0].message.parsed):
             raise ValueError(f"{self.model_cfg.name} returned an invalid message shape")
 
-        decision = Decision.model_validate_json(raw_content)
-        if not (0 <= decision.move_id <= len(legal_moves)):
-            raise ValueError(f"{self.model_cfg.name} returned an out-of-bounds move_id")
+        return (message_parsed, response.usage, elapsed)
 
-        self.analysis = decision.analysis
-        return legal_moves[decision.move_id - 1]
+    def _call_decision(self, board: Board, analysis: str | None = None, retries: int = 3) -> Move:
+        user_prompt = ""
+        if analysis:
+            user_prompt += f"""A war counsellor has analyzed the game and sent you his report.
+Use it to gain an edge over your uninformed opponent.
+
+--- STRATEGIES ---
+{analysis}
+
+            """
+
+        user_prompt += f"""You MUST choose ONE legal move from the list below.
+{self._build_board_state(board)}
+
+--- YOUR TASK ---
+
+You must perform your turn and decide on the move that will give you the best advantage.
+        """
+
+        for _ in range(retries):
+            decision, usage, elapsed = self._call(user_prompt, board, Decision)
+            if 0 <= decision.move_id <= len(board.get_legal_moves()):
+                return board.get_legal_moves()[decision.move_id - 1]
+        raise ValueError(f"{self.model_cfg.name} returned an out-of-bounds move_id")
+
+    def _call_analysis(self, board: Board) -> str:
+        user_prompt = f"""Play the role of a war counsellor, analyze current board state and predict
+your opponents moves and your responses to them a few turns in the future.
+
+{self._build_board_state(board)}
+        """
+
+        analysis, usage, elapsed = self._call(user_prompt, board, Analysis)
+        self.analysis = analysis.one_sentence_summary
+        return analysis.full_text
+
+    @classmethod
+    def load(cls, conn_name: str, model_name: str, reasoning: LLMPlayerReasoning, file: str = "config.json") -> Self:
+        config = Config.load(file)
+        if not (conn := config.get(conn_name)):
+            raise ValueError(f"No such key {conn_name} in {file}")
+        return cls(ModelConfig(name=model_name, conn=conn), reasoning)
+
+    @override
+    def get_move(self, board: Board) -> Move:
+        match self.reasoning:
+            case LLMPlayerReasoning.Direct:
+                return self._call_decision(board)
+            case LLMPlayerReasoning.CoT:
+                analysis = self._call_analysis(board)
+                return self._call_decision(board, analysis)

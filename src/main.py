@@ -1,17 +1,16 @@
 from board import Board, Move, PlayerKind
-from players import LLMPlayer, MinimaxPlayer, RandomPlayer
+from players import LLMPlayer, LLMPlayerReasoning, MinimaxPlayer, RandomPlayer
 from ui import UI
 
 
 def main():
     fox = LLMPlayer.load(
         "Local",
-        # "Ornith-1.5-35B-A3B",
-        "Gemma4-12B-QAT-MTP",
-        # "K2-Horizon-3.7B",
+        "Gemma4-12B",
+        LLMPlayerReasoning.CoT,
     )
 
-    hounds = MinimaxPlayer(depth=2)
+    hounds = MinimaxPlayer(depth=4)
     # MinimaxPlayer(depth=4, heuristics=[Heuristic.ADVANCEMENT, ...]) selects heuristics
 
     board = Board(8)
