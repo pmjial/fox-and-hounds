@@ -13,3 +13,6 @@ line-length = 120
 
 [tool.basedpyright]
 typeCheckingMode = "basic"
+
+[tool.setuptools.packages.find]
+where = ["src"]

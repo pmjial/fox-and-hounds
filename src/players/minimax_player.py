@@ -216,5 +216,4 @@ class MinimaxPlayer(BasePlayer):
 
         # Shown by the UI next to the move
         self.analysis = f"Minimax (alpha-beta), depth {self.depth}: value {best_value:g}, {self.nodes} nodes visited."
-        sleep(0.5)
         return best_move
