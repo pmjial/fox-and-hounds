@@ -4,78 +4,55 @@ from datetime import datetime
 from time import perf_counter
 from uuid import uuid4
 
-from pydantic import BaseModel
-
 from board import Board, PlayerKind
-from players import BasePlayer, LLMPlayer, LLMPlayerReasoning, MinimaxPlayer, RandomPlayer
+from players import BasePlayer, LLMPlayer, MinimaxPlayer, RandomPlayer
+from testbed_results import Configuration, Outcome, PlayerConfig, ResourceCost, RunResult, SideResourceCost
 
 RUNS_FOLDER_PATH = "./runs"
 
 
-class PlayerConfig(BaseModel):
-    kind: PlayerKind
-    name: str | None
-    depth: int | None
-    heuristics: list[str] | None
+def describe_player(player: BasePlayer, kind: PlayerKind) -> PlayerConfig:
+    match player:
+        case MinimaxPlayer():
+            return PlayerConfig(
+                kind=kind,
+                player_type="minimax",
+                name=None,
+                depth=player.depth,
+                heuristics=sorted(item.value for item in player.heuristics),
+            )
+        case LLMPlayer():
+            return PlayerConfig.model_validate(
+                {
+                    "kind": kind,
+                    "player_type": "llm",
+                    "name": player.model_cfg.name,
+                    "depth": None,
+                    "heuristics": None,
+                    "reasoning": player.reasoning.value,
+                    "connection_id": player.connection_id,
+                    "temperature": player.model_cfg.conn.temperature,
+                }
+            )
+        case RandomPlayer():
+            return PlayerConfig(kind=kind, player_type="random", name=None, depth=None, heuristics=None)
+        case _:
+            raise ValueError(f"Unsupported testbed player: {type(player).__name__}")
 
 
-class Configuration(BaseModel):
-    board_size: int
-    fox: PlayerConfig
-    hounds: PlayerConfig
-    games: int
-
-
-class Outcome(BaseModel):
-    fox_wins: int
-    avg_turns: float
-    turn_std: float
-
-
-class ResourceCost(BaseModel):
-    llm_tokens_in: int
-    llm_tokens_out: int
-    llm_requests: int
-    minimax_nodes: int
-    total_seconds: float
-
-
-class RunResult(BaseModel):
-    run_id: str
-    configuration: Configuration
-    outcome: Outcome
-    resource_cost: ResourceCost | None
-
-
-def get_minimax_player_depth(player: BasePlayer):
+def collect_move(cost: SideResourceCost, player: BasePlayer, seconds: float) -> None:
+    cost.moves += 1
+    cost.decision_seconds += seconds
     if isinstance(player, MinimaxPlayer):
-        return player.depth
-    return None
-
-
-def get_minimax_player_heuristics(player: BasePlayer):
-    if isinstance(player, MinimaxPlayer):
-        return [str(item) for item in player.heuristics]
-    return None
-
-
-def get_llm_player_model_name(player: BasePlayer):
-    if isinstance(player, LLMPlayer):
-        return player.model_cfg.name
-    return None
-
-
-def get_player_name(player: BasePlayer):
-    if isinstance(player, MinimaxPlayer):
-        return f"minimax_d{player.depth}"
-
-    if isinstance(player, LLMPlayer):
-        return f"llm_{get_llm_player_model_name(player)}"
-
-    if isinstance(player, RandomPlayer):
-        return "random"
-
-    return "unknown"
+        cost.minimax_nodes += player.nodes
+    elif isinstance(player, LLMPlayer):
+        cost.llm_requests = (cost.llm_requests or 0) + player.usage.requests
+        cost.llm_usage_complete = cost.llm_usage_complete and player.usage.complete
+        if cost.llm_usage_complete:
+            cost.llm_tokens_in = (cost.llm_tokens_in or 0) + player.usage.tokens_in
+            cost.llm_tokens_out = (cost.llm_tokens_out or 0) + player.usage.tokens_out
+        else:
+            cost.llm_tokens_in = cost.llm_tokens_out = None
 
 
 def run_games(
@@ -86,82 +63,69 @@ def run_games(
     board_sizes: list[int],
     n_runs: int = 10,
 ):
-    if not os.path.exists(RUNS_FOLDER_PATH):
-        os.mkdir(RUNS_FOLDER_PATH)
-
-    run_id = uuid4()
+    if n_runs < 1:
+        raise ValueError("n_runs must be positive")
+    fox_config = describe_player(fox, PlayerKind.Fox)
+    hounds_config = describe_player(hounds, PlayerKind.Hounds)
+    os.makedirs(RUNS_FOLDER_PATH, exist_ok=True)
+    run_id = str(uuid4())
     timestamp_str = timestamp.strftime("%Y%m%d%H%M%S")
 
     for board_size in board_sizes:
-        turns = []
-        duration_times = []
+        turns: list[int] = []
+        duration_times: list[float] = []
         fox_wins = 0
-        total_nodes = 0
+        costs = {PlayerKind.Fox: SideResourceCost(), PlayerKind.Hounds: SideResourceCost()}
+        for kind, player in ((PlayerKind.Fox, fox), (PlayerKind.Hounds, hounds)):
+            if isinstance(player, LLMPlayer):
+                costs[kind].llm_requests = 0
+                costs[kind].llm_tokens_in = costs[kind].llm_tokens_out = 0
 
         for _ in range(n_runs):
-            game_nodes = 0
             start_s = perf_counter()
             board = Board(board_size)
             while not board.get_winner():
                 turn = board.current_turn
                 player = fox if turn == PlayerKind.Fox else hounds
-                move = player.get_move(board.clone())
-                _ = board.make_move(move)
-
-                if isinstance(player, MinimaxPlayer):
-                    game_nodes += player.nodes
-            elapsed_s = perf_counter() - start_s
-
+                player_board = board.clone()
+                decision_start = perf_counter()
+                move = player.get_move(player_board)
+                collect_move(costs[turn], player, perf_counter() - decision_start)
+                if not board.make_move(move):
+                    raise ValueError(f"{type(player).__name__} returned an illegal move")
+            duration_times.append(perf_counter() - start_s)
             if board.get_winner() == PlayerKind.Fox:
                 fox_wins += 1
             turns.append(board.turn_count)
-            duration_times.append(elapsed_s)
-            total_nodes += game_nodes
 
-        avg_turns = sum(turns) / len(turns) if turns else 0.0
-        turn_std = statistics.stdev(turns) if len(turns) > 1 else 0.0
-
+        complete = all(cost.llm_usage_complete for cost in costs.values())
         games_result = RunResult(
-            run_id=str(run_id),
-            configuration=Configuration(
-                board_size=board_size,
-                fox=PlayerConfig(
-                    kind=PlayerKind.Fox,
-                    name=get_llm_player_model_name(fox),
-                    depth=get_minimax_player_depth(fox),
-                    heuristics=get_minimax_player_heuristics(fox),
-                ),
-                hounds=PlayerConfig(
-                    kind=PlayerKind.Hounds,
-                    name=get_llm_player_model_name(hounds),
-                    depth=get_minimax_player_depth(hounds),
-                    heuristics=get_minimax_player_heuristics(hounds),
-                ),
-                games=n_runs,
-            ),
+            schema_version=2,
+            run_id=run_id,
+            configuration=Configuration(board_size=board_size, fox=fox_config, hounds=hounds_config, games=n_runs),
             outcome=Outcome(
                 fox_wins=fox_wins,
-                avg_turns=avg_turns,
-                turn_std=turn_std,
+                avg_turns=statistics.mean(turns),
+                turn_std=statistics.stdev(turns) if len(turns) > 1 else 0.0,
             ),
             resource_cost=ResourceCost(
-                llm_tokens_in=0,
-                llm_tokens_out=0,
-                llm_requests=0,
-                minimax_nodes=total_nodes,
+                llm_tokens_in=sum(cost.llm_tokens_in or 0 for cost in costs.values()) if complete else None,
+                llm_tokens_out=sum(cost.llm_tokens_out or 0 for cost in costs.values()) if complete else None,
+                llm_requests=sum(cost.llm_requests or 0 for cost in costs.values()),
+                llm_usage_complete=complete,
+                minimax_nodes=sum(cost.minimax_nodes for cost in costs.values()),
                 total_seconds=sum(duration_times),
+                fox=costs[PlayerKind.Fox],
+                hounds=costs[PlayerKind.Hounds],
             ),
         )
-
-        file_id = f"{timestamp_str}.jsonl"
-        log_path = os.path.join(RUNS_FOLDER_PATH, file_id)
-        with open(log_path, "a") as fp:
+        log_path = os.path.join(RUNS_FOLDER_PATH, f"{timestamp_str}.jsonl")
+        with open(log_path, "a", encoding="utf-8") as fp:
             fp.write(games_result.model_dump_json() + "\n")
 
 
 def main():
     timestamp = datetime.now()
-
     players = [
         RandomPlayer(),
         MinimaxPlayer(depth=1),
