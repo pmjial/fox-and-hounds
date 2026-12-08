@@ -13,6 +13,7 @@ import pandas as pd
 import seaborn as sns
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.patches import Patch
 from matplotlib.ticker import EngFormatter, PercentFormatter
 from pandas.io.formats.style import Styler
 
@@ -270,6 +271,7 @@ def plot_llm_tokens(group: pd.DataFrame, order: Sequence[str]) -> Figure | None:
     players = _column(group, "player").tolist()
     fig, ax = plt.subplots(figsize=(10, _height(players) + 0.5), layout="constrained")
     colors = sns.color_palette("colorblind", n_colors=2)
+    legend_handles: list[Patch] = []
     maximum = 0.0
     for metric, offset, title, color in zip(
         metrics, (-0.18, 0.18), ("Input tokens", "Output tokens"), colors, strict=True
@@ -289,7 +291,7 @@ def plot_llm_tokens(group: pd.DataFrame, order: Sequence[str]) -> Figure | None:
             maximum = max(maximum, value)
             bar = ax.barh(position, value, height=0.32, color=color)
             ax.bar_label(bar, labels=[_tokens(value)], padding=5, fontsize=10)
-        ax.barh([], [], color=color, label=title)
+        legend_handles.append(Patch(facecolor=color, label=title))
     ax.set_yticks(range(len(players)), labels=_wrapped(players))
     ax.set_ylim(len(players) - 0.5, -0.5)
     ax.set_xlim(0, (maximum or 1) * 1.35)
@@ -299,6 +301,6 @@ def plot_llm_tokens(group: pd.DataFrame, order: Sequence[str]) -> Figure | None:
     ax.set(title=f"{role} LLM token usage\nOpponent: {fill(opponent, width=60)}", xlabel="Tokens per game")
     ax.grid(axis="y", visible=False)
     ax.set_axisbelow(True)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=2, frameon=False)
+    ax.legend(handles=legend_handles, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=2, frameon=False)
     sns.despine(ax=ax, left=True)
     return fig
