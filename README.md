@@ -62,3 +62,28 @@ without keeping formation. The full descriptions (in Polish) are in `docs/heuris
 | 4 | 4, 6, 8 | Hounds |
 | 6 | 2, 4 | Fox |
 | 6 | 6, 8 | Hounds |
+
+## Testbed analysis
+
+### Collect results
+
+The testbed appends one aggregate record per ordered fox/hounds pairing and board size to
+`runs/YYYYMMDDHHMMSS.jsonl`:
+
+```bash
+PYTHONPATH="$PWD/src" uv run python scripts/testbed.py
+```
+
+Edit `scripts/testbed.py::main` to select players, board sizes, and games per batch. Its default
+lineup runs 500 games, including repeated depth-4 minimax entries; those entries intentionally
+remain separate batches and give that configuration extra weight. Repeated minimax-only games
+have fixed openings and deterministic tie-breaking, not independent strategic diversity.
+LLM experiments require your own connection configuration and can incur provider charges.
+No experiment or API call is started by the analysis notebook.
+
+### Open the notebook
+
+```bash
+uv sync --group analysis
+PYTHONPATH="$PWD/src" uv run --group analysis jupyter lab notebooks/testbed_analysis.ipynb
+```
