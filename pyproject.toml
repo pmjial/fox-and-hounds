@@ -8,11 +8,20 @@ dependencies = [
     "rich>=15.0.0",
 ]
 
+[dependency-groups]
+analysis = [
+    "jupyterlab>=4.0",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "seaborn>=0.13",
+]
+
 [tool.ruff]
 line-length = 120
 
 [tool.basedpyright]
 typeCheckingMode = "basic"
+extraPaths = ["src"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

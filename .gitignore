@@ -5,3 +5,5 @@ __pycache__
 /docs/
 /runs
 *.egg-info
+/analysis-exports/
+.ipynb_checkpoints/
