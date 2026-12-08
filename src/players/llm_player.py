@@ -1,4 +1,5 @@
 from collections import defaultdict
+from dataclasses import dataclass
 from enum import StrEnum, auto
 from time import perf_counter
 from typing import Self, TypeVar, override
@@ -29,10 +30,20 @@ class Analysis(BaseModel):
     one_sentence_summary: str
 
 
+@dataclass
+class MoveUsage:
+    requests: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    complete: bool = True
+
+
 class LLMPlayer(BasePlayer):
     def __init__(self, model_cfg: ModelConfig, reasoning: LLMPlayerReasoning, *, timeout: float = 120.0):
         self.model_cfg = model_cfg
         self.reasoning = reasoning
+        self.connection_id: str | None = None
+        self.usage = MoveUsage()
         super().__init__()
         self.client: OpenAI = OpenAI(
             base_url=model_cfg.conn.base_url,
@@ -101,6 +112,7 @@ BOARD:
         self, user_prompt: str, board: Board, structured_output_class: T
     ) -> tuple[T, CompletionUsage | None, float]:
         start = perf_counter()
+        self.usage.requests += 1
         response = self.client.chat.completions.parse(
             model=self.model_cfg.name,
             messages=[
@@ -113,6 +125,11 @@ BOARD:
             reasoning_effort="none",
         )
         elapsed = perf_counter() - start
+        if response.usage is None:
+            self.usage.complete = False
+        else:
+            self.usage.tokens_in += response.usage.prompt_tokens
+            self.usage.tokens_out += response.usage.completion_tokens
         if not (message_parsed := response.choices[0].message.parsed):
             raise ValueError(f"{self.model_cfg.name} returned an invalid message shape")
 
@@ -159,10 +176,13 @@ your opponents moves and your responses to them a few turns in the future.
         config = Config.load(file)
         if not (conn := config.get(conn_name)):
             raise ValueError(f"No such key {conn_name} in {file}")
-        return cls(ModelConfig(name=model_name, conn=conn), reasoning)
+        player = cls(ModelConfig(name=model_name, conn=conn), reasoning)
+        player.connection_id = conn_name
+        return player
 
     @override
     def get_move(self, board: Board) -> Move:
+        self.usage = MoveUsage()
         match self.reasoning:
             case LLMPlayerReasoning.Direct:
                 return self._call_decision(board)
