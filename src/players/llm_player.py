@@ -1,11 +1,9 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import StrEnum, auto
-from time import perf_counter
 from typing import Self, TypeVar, override
 
 from openai import OpenAI
-from openai.types.completion_usage import CompletionUsage
 from pydantic import BaseModel, Field, create_model
 
 from board import Board, Move, PlayerKind, Pos
@@ -19,6 +17,18 @@ T = TypeVar("T", bound=type[BaseModel])
 class LLMPlayerReasoning(StrEnum):
     Direct = auto()
     CoT = auto()
+
+
+class LLMPlayerContext(StrEnum):
+    OnlyCurrentState = auto()
+    FullStateHistory = auto()
+
+
+class LLMPlayerHistoryRecord(BaseModel):
+    kind: PlayerKind
+    move: Move
+    turn: int
+    analysis: str | None
 
 
 def decision_model(move_count: int):
@@ -41,7 +51,7 @@ class Analysis(BaseModel):
 
 
 @dataclass
-class MoveUsage:
+class Usage:
     requests: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
@@ -49,11 +59,20 @@ class MoveUsage:
 
 
 class LLMPlayer(BasePlayer):
-    def __init__(self, model_cfg: ModelConfig, reasoning: LLMPlayerReasoning, *, timeout: float = 120.0):
+    def __init__(
+        self,
+        model_cfg: ModelConfig,
+        reasoning: LLMPlayerReasoning,
+        context: LLMPlayerContext,
+        *,
+        timeout: float = 120.0,
+    ):
         self.model_cfg = model_cfg
         self.reasoning = reasoning
+        self.context = context
         self.connection_id: str | None = None
-        self.usage = MoveUsage()
+        self.usage = Usage()
+        self.history: list[LLMPlayerHistoryRecord] = []
         super().__init__()
         self.client: OpenAI = OpenAI(
             base_url=model_cfg.conn.base_url,
@@ -118,23 +137,25 @@ BOARD:
 {board.to_ascii()}
         """
 
-    def _call(
-        self, user_prompt: str, board: Board, structured_output_class: T
-    ) -> tuple[T, CompletionUsage | None, float]:
-        start = perf_counter()
+    def _call(self, user_prompt: str, board: Board, structured_output_class: T) -> T:
+        messages = [{"role": "system", "content": self._build_system_prompt(board)}]
+        for record in self.history:
+            content = f"Turn {record.turn}: {record.kind.name} moved from {record.move[0]} to {record.move[1]}."
+            if record.analysis:
+                content += f" Thought process: {record.analysis}"
+            messages.append({"role": "user", "content": content})
+        messages.append({"role": "user", "content": user_prompt})
+
         self.usage.requests += 1
         response = self.client.chat.completions.parse(
             model=self.model_cfg.name,
-            messages=[
-                {"role": "system", "content": self._build_system_prompt(board)},
-                {"role": "user", "content": user_prompt},
-            ],
+            messages=messages,
             temperature=self.model_cfg.conn.temperature,
             response_format=structured_output_class,
             timeout=self.model_cfg.conn.timeout,
             reasoning_effort="none",
         )
-        elapsed = perf_counter() - start
+
         if response.usage is None:
             self.usage.complete = False
         else:
@@ -143,9 +164,9 @@ BOARD:
         if not (message_parsed := response.choices[0].message.parsed):
             raise ValueError(f"{self.model_cfg.name} returned an invalid message shape")
 
-        return (message_parsed, response.usage, elapsed)
+        return message_parsed
 
-    def _call_decision(self, board: Board, analysis: str | None = None) -> Move:
+    def _call_decision(self, board: Board, analysis: str | None) -> Move:
         user_prompt = ""
         if analysis:
             user_prompt += f"""A war counsellor has analyzed the game and sent you his report.
@@ -165,7 +186,7 @@ You must perform your turn and decide on the move that will give you the best ad
         """
 
         Decision = decision_model(len(board.get_legal_moves()))
-        decision, usage, elapsed = self._call(user_prompt, board, Decision)
+        decision = self._call(user_prompt, board, Decision)
         return board.get_legal_moves()[decision.move_id - 1]
 
     def _call_analysis(self, board: Board) -> str:
@@ -175,25 +196,57 @@ your opponents moves and your responses to them a few turns in the future.
 {self._build_board_state(board)}
         """
 
-        analysis, usage, elapsed = self._call(user_prompt, board, Analysis)
-        self.analysis = analysis.one_sentence_summary
+        analysis = self._call(user_prompt, board, Analysis)
+        self.move_explanation = analysis.one_sentence_summary
         return analysis.full_text
 
     @classmethod
-    def load(cls, conn_name: str, model_name: str, reasoning: LLMPlayerReasoning, file: str = "config.json") -> Self:
+    def load(
+        cls,
+        conn_name: str,
+        model_name: str,
+        reasoning: LLMPlayerReasoning,
+        context: LLMPlayerContext,
+        file: str = "config.json",
+    ) -> Self:
         config = Config.load(file)
         if not (conn := config.get(conn_name)):
             raise ValueError(f"No such key {conn_name} in {file}")
-        player = cls(ModelConfig(name=model_name, conn=conn), reasoning)
+        player = cls(ModelConfig(name=model_name, conn=conn), reasoning, context)
         player.connection_id = conn_name
         return player
 
     @override
     def get_move(self, board: Board) -> Move:
-        self.usage = MoveUsage()
-        match self.reasoning:
-            case LLMPlayerReasoning.Direct:
-                return self._call_decision(board)
-            case LLMPlayerReasoning.CoT:
-                analysis = self._call_analysis(board)
-                return self._call_decision(board, analysis)
+        self.usage = Usage()
+
+        analysis = None
+        if self.reasoning == LLMPlayerReasoning.CoT:
+            analysis = self._call_analysis(board)
+
+        if self.context == LLMPlayerContext.FullStateHistory:
+            if board.last_move is None or board.previous_turn is None:
+                self.history.clear()
+            else:
+                self.history.append(
+                    LLMPlayerHistoryRecord(
+                        kind=board.previous_turn,
+                        move=board.last_move,
+                        turn=board.turn_count - 1,
+                        analysis=None,
+                    )
+                )
+
+        move = self._call_decision(board, analysis)
+
+        if self.context == LLMPlayerContext.FullStateHistory:
+            self.history.append(
+                LLMPlayerHistoryRecord(
+                    kind=board.current_turn,
+                    move=move,
+                    turn=board.turn_count,
+                    analysis=self.move_explanation,
+                )
+            )
+
+        return move

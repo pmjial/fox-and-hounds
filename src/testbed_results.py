@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from board import PlayerKind
+from players import LLMPlayerContext, LLMPlayerReasoning
 
 Count = Annotated[int, Field(strict=True, ge=0)]
 Measurement = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
@@ -20,7 +21,8 @@ class PlayerConfig(ResultModel):
     depth: Annotated[int, Field(strict=True, ge=1)] | None
     heuristics: list[str] | None
     player_type: Literal["random", "minimax", "llm"] | None = None
-    reasoning: Literal["direct", "cot"] | None = None
+    reasoning: LLMPlayerReasoning | None = None
+    context: LLMPlayerContext | None = None
     connection_id: str | None = None
     temperature: Annotated[float, Field(allow_inf_nan=False)] | None = None
 

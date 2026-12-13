@@ -1,5 +1,5 @@
 from .base_player import BasePlayer
-from .llm_player import LLMPlayer, LLMPlayerReasoning
+from .llm_player import LLMPlayer, LLMPlayerContext, LLMPlayerReasoning
 from .minimax_player import Heuristic, MinimaxPlayer
 from .random_player import RandomPlayer
 

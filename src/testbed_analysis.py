@@ -58,6 +58,7 @@ def player_identity(player: PlayerConfig, result: RunResult) -> dict[str, object
         "depth": player.depth,
         "heuristics": heuristics,
         "reasoning": player.reasoning,
+        "context": player.context,
         "connection_id": player.connection_id,
         "temperature": player.temperature,
     }
@@ -68,6 +69,8 @@ def player_identity(player: PlayerConfig, result: RunResult) -> dict[str, object
             f"{player.name} / {player.reasoning or 'unknown reasoning'}"
             f" / {player.connection_id or 'unknown connection'} / T={player.temperature}"
         )
+        if player.context is not None:
+            label += f" / {player.context}"
     else:
         label = algorithm
     if result.schema_version == 1:

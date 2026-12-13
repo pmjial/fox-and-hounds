@@ -140,7 +140,7 @@ class MinimaxPlayer(BasePlayer):
             raise ValueError("Depth must be at least 1")
         self.depth: int = depth
         self.heuristics: frozenset[Heuristic] = frozenset(heuristics or Heuristic)
-        # Positions examined during the last `get_move` (reported in `analysis`).
+        # Positions examined during the last `get_move` (reported in `move_explanation`).
         self.nodes: int = 0
 
     def evaluate(self, board: Board) -> float:
@@ -215,5 +215,7 @@ class MinimaxPlayer(BasePlayer):
             raise ValueError("No legal moves available")
 
         # Shown by the UI next to the move
-        self.analysis = f"Minimax (alpha-beta), depth {self.depth}: value {best_value:g}, {self.nodes} nodes visited."
+        self.move_explanation = (
+            f"Minimax (alpha-beta), depth {self.depth}: value {best_value:g}, {self.nodes} nodes visited."
+        )
         return best_move

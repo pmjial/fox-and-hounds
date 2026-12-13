@@ -1,9 +1,9 @@
-from enum import Enum
+from enum import StrEnum, auto
 
 
-class PlayerKind(Enum):
-    Fox = 0
-    Hounds = 1
+class PlayerKind(StrEnum):
+    Fox = auto()
+    Hounds = auto()
 
 
 Pos = tuple[int, int]
@@ -21,6 +21,9 @@ class Board:
         self.current_turn: PlayerKind = PlayerKind.Fox
         self.turn_count: int = 0
 
+        self.previous_turn: PlayerKind | None = None
+        self.last_move: Move | None = None
+
     @property
     def edge(self) -> int:
         return self.size - 1
@@ -30,7 +33,7 @@ class Board:
             return PlayerKind.Fox
 
         if not self.get_legal_moves():
-            return PlayerKind(not self.current_turn.value)
+            return PlayerKind.Hounds if self.current_turn == PlayerKind.Fox else PlayerKind.Fox
 
         return None
 
@@ -65,6 +68,9 @@ class Board:
         if self.get_winner() or move not in self.get_legal_moves():
             return False
 
+        self.previous_turn = self.current_turn
+        self.last_move = move
+
         if self.current_turn == PlayerKind.Fox:
             self.fox_pos = move[1]
             self.current_turn = PlayerKind.Hounds
@@ -84,6 +90,8 @@ class Board:
         copy.hounds_pos = self.hounds_pos.copy()
         copy.current_turn = self.current_turn
         copy.turn_count = self.turn_count
+        copy.previous_turn = self.previous_turn
+        copy.last_move = self.last_move
         return copy
 
     def to_ascii(self) -> str:
