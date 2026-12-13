@@ -6,7 +6,7 @@ from typing import Self, TypeVar, override
 
 from openai import OpenAI
 from openai.types.completion_usage import CompletionUsage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, create_model
 
 from board import Board, Move, PlayerKind, Pos
 from config import Config, ModelConfig
@@ -21,8 +21,18 @@ class LLMPlayerReasoning(StrEnum):
     CoT = auto()
 
 
-class Decision(BaseModel):
-    move_id: int
+def decision_model(move_count: int):
+    """
+    Dynamically create a "Decision" to guarantee the model return a legal move.
+    """
+
+    if move_count < 1:
+        raise ValueError("invalid argument: move_count must be >= 1")
+
+    return create_model(
+        "Decision",
+        move_id=(int, Field(ge=1, le=max(move_count, 1))),
+    )
 
 
 class Analysis(BaseModel):
@@ -135,7 +145,7 @@ BOARD:
 
         return (message_parsed, response.usage, elapsed)
 
-    def _call_decision(self, board: Board, analysis: str | None = None, retries: int = 3) -> Move:
+    def _call_decision(self, board: Board, analysis: str | None = None) -> Move:
         user_prompt = ""
         if analysis:
             user_prompt += f"""A war counsellor has analyzed the game and sent you his report.
@@ -154,11 +164,9 @@ Use it to gain an edge over your uninformed opponent.
 You must perform your turn and decide on the move that will give you the best advantage.
         """
 
-        for _ in range(retries):
-            decision, usage, elapsed = self._call(user_prompt, board, Decision)
-            if 0 <= decision.move_id <= len(board.get_legal_moves()):
-                return board.get_legal_moves()[decision.move_id - 1]
-        raise ValueError(f"{self.model_cfg.name} returned an out-of-bounds move_id")
+        Decision = decision_model(len(board.get_legal_moves()))
+        decision, usage, elapsed = self._call(user_prompt, board, Decision)
+        return board.get_legal_moves()[decision.move_id - 1]
 
     def _call_analysis(self, board: Board) -> str:
         user_prompt = f"""Play the role of a war counsellor, analyze current board state and predict
